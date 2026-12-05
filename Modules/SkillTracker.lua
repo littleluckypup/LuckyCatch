@@ -34,6 +34,26 @@ local snapshot = {
 }
 
 ---------------------------------------------------------------------------
+-- 12.x Secret-Value & Combat Safety Helpers
+---------------------------------------------------------------------------
+local function IsSecret(v)
+    return (issecretvalue and issecretvalue(v)) and true or false
+end
+
+local function AreAurasRestricted()
+    if InCombatLockdown and InCombatLockdown() then
+        return true
+    end
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret then
+        local ok, restricted = pcall(C_Secrets.ShouldAurasBeSecret)
+        if ok and restricted then
+            return true
+        end
+    end
+    return false
+end
+
+---------------------------------------------------------------------------
 -- Dual-Compatible Base Fishing Skill Reader (Mainline 12.x + Classic API)
 ---------------------------------------------------------------------------
 local function ReadProfessionSkill()
@@ -63,7 +83,7 @@ local function InspectEquippedPole()
     local itemID = GetInventoryItemID("player", 16) -- MainHandSlot
     if not itemID then return nil, nil, 0, false end
 
-    local pole = NS.PolesByID[itemID]
+    local pole = NS.PolesByID and NS.PolesByID[itemID]
     local hasLine = false
     local link = GetInventoryItemLink("player", 16)
     if link then
@@ -83,28 +103,28 @@ local function InspectActiveLure(hasPole)
     if not hasPole then return nil, 0, 0 end
 
     local hasMH, mhExp, _, mhEnchantID = GetWeaponEnchantInfo()
-    if not hasMH or not mhExp or mhExp <= 0 then
+    if not hasMH or IsSecret(mhExp) or not mhExp or mhExp <= 0 then
         return nil, 0, 0
     end
 
     local remaining = mhExp / 1000
-    local lure = mhEnchantID and NS.LuresByEnchantID[mhEnchantID]
+    local lure = (not IsSecret(mhEnchantID)) and mhEnchantID and NS.LuresByEnchantID and NS.LuresByEnchantID[mhEnchantID]
     if lure then
         return lure.name, lure.bonus, remaining
     end
 
-    return "Active Lure (ID " .. tostring(mhEnchantID or "?") .. ")", 0, remaining
+    local idText = (not IsSecret(mhEnchantID) and mhEnchantID) and tostring(mhEnchantID) or "?"
+    return "Active Lure (ID " .. idText .. ")", 0, remaining
 end
 
 ---------------------------------------------------------------------------
 -- Well Fed Fishing Food Inspector (reads live buff tooltip / spell desc)
 ---------------------------------------------------------------------------
 local function ParseFishingBonusFromText(text)
-    if not text or text == "" then return nil end
+    if IsSecret(text) or type(text) ~= "string" or text == "" then return nil end
     local lower = text:lower()
     if not lower:find("fishing", 1, true) then return nil end
 
-    -- Match "+18 fishing", "fishing by 18", "fishing skill by 18", "fishing +18"
     local bonus = tonumber(lower:match("fishing[^%d%%]*by%s*(%d+)"))
         or tonumber(lower:match("%+?%s*(%d+)%s+fishing"))
         or tonumber(lower:match("fishing[^%d%%]*(%d+)"))
@@ -114,7 +134,9 @@ end
 
 local function GetWellFedFishingBonus(aura)
     -- 1. Inspect live buff tooltip (Mainline / Forever 12.x API)
-    if aura.auraInstanceID and C_TooltipInfo and C_TooltipInfo.GetUnitBuffByAuraInstanceID then
+    if aura.auraInstanceID and not IsSecret(aura.auraInstanceID)
+        and C_TooltipInfo and C_TooltipInfo.GetUnitBuffByAuraInstanceID
+    then
         local ok, tip = pcall(C_TooltipInfo.GetUnitBuffByAuraInstanceID, "player", aura.auraInstanceID)
         if ok and tip and tip.lines then
             for _, line in ipairs(tip.lines) do
@@ -127,7 +149,9 @@ local function GetWellFedFishingBonus(aura)
     end
 
     -- 2. Fallback: Spell description lookup
-    if aura.spellId and C_Spell and C_Spell.GetSpellDescription then
+    if aura.spellId and not IsSecret(aura.spellId)
+        and C_Spell and C_Spell.GetSpellDescription
+    then
         local ok, desc = pcall(C_Spell.GetSpellDescription, aura.spellId)
         if ok and desc then
             local bonus = ParseFishingBonusFromText(desc)
@@ -140,19 +164,52 @@ local function GetWellFedFishingBonus(aura)
     return nil
 end
 
+local function GetCachedAuras(now)
+    local kept = {}
+    local bonus = 0
+    for _, a in ipairs(snapshot.activeAuras or {}) do
+        if not a.expirationTime or a.expirationTime > now then
+            local rem = a.expirationTime and math.max(0, a.expirationTime - now) or nil
+            table.insert(kept, {
+                name = a.name,
+                icon = a.icon,
+                kind = a.kind,
+                bonus = a.bonus or 0,
+                expirationTime = a.expirationTime,
+                remaining = rem,
+                spellId = a.spellId,
+            })
+            bonus = bonus + (a.bonus or 0)
+        end
+    end
+    return kept, bonus
+end
+
 local function ScanFishingAuras()
-    local found = {}
-    local auraBonus = 0
     local now = GetTime()
 
-    if AuraUtil and AuraUtil.ForEachAura then
-        AuraUtil.ForEachAura("player", "HELPFUL", nil, function(aura)
-            if not aura or not aura.name then return end
+    -- Never touch aura APIs while combat/secret restrictions are active
+    if AreAurasRestricted() then
+        return GetCachedAuras(now)
+    end
 
-            local rem = (aura.expirationTime and aura.expirationTime > 0) and (aura.expirationTime - now) or nil
+    local found = {}
+    local auraBonus = 0
+
+    if AuraUtil and AuraUtil.ForEachAura then
+        local ok = pcall(AuraUtil.ForEachAura, "player", "HELPFUL", nil, function(aura)
+            if not aura or IsSecret(aura) then return end
+            local auraName = aura.name
+            if IsSecret(auraName) or type(auraName) ~= "string" then return end
+
+            local expTime = (not IsSecret(aura.expirationTime) and type(aura.expirationTime) == "number" and aura.expirationTime > 0)
+                and aura.expirationTime or nil
+            local rem = expTime and math.max(0, expTime - now) or nil
+            local icon = (not IsSecret(aura.icon)) and aura.icon or nil
+            local spellId = (not IsSecret(aura.spellId) and type(aura.spellId) == "number") and aura.spellId or nil
 
             -- 1. Check Well Fed / Feast buffs for Fishing bonus text
-            local lowerName = aura.name:lower()
+            local lowerName = auraName:lower()
             if lowerName:find("well fed", 1, true) or lowerName:find("feast", 1, true) then
                 local fishBonus = GetWellFedFishingBonus(aura)
                 if fishBonus ~= nil then
@@ -161,11 +218,12 @@ local function ScanFishingAuras()
                         or "Well Fed (Fishing)"
                     table.insert(found, {
                         name = label,
-                        icon = aura.icon,
+                        icon = icon,
                         kind = "food",
                         bonus = fishBonus,
+                        expirationTime = expTime,
                         remaining = rem,
-                        spellId = aura.spellId,
+                        spellId = spellId,
                     })
                     auraBonus = auraBonus + fishBonus
                     return
@@ -174,20 +232,25 @@ local function ScanFishingAuras()
 
             -- 2. Check named fishing / camp / coin buffs
             for _, m in ipairs(AURA_MATCHERS) do
-                if aura.name:find(m.pattern, 1, true) then
+                if auraName:find(m.pattern, 1, true) then
                     table.insert(found, {
-                        name = aura.name,
-                        icon = aura.icon,
+                        name = auraName,
+                        icon = icon,
                         kind = m.kind,
                         bonus = m.bonus,
+                        expirationTime = expTime,
                         remaining = rem,
-                        spellId = aura.spellId,
+                        spellId = spellId,
                     })
                     auraBonus = auraBonus + m.bonus
                     break
                 end
             end
         end, true)
+
+        if not ok then
+            return GetCachedAuras(now)
+        end
     end
 
     return found, auraBonus
@@ -195,7 +258,12 @@ end
 
 local function ReadItemCooldown(itemID)
     if not itemID or not C_Container or not C_Container.GetItemCooldown then return 0 end
-    local start, duration, enable = C_Container.GetItemCooldown(itemID)
+    if InCombatLockdown and InCombatLockdown() then return nil end
+
+    local ok, start, duration, enable = pcall(C_Container.GetItemCooldown, itemID)
+    if not ok or IsSecret(start) or IsSecret(duration) or IsSecret(enable) then
+        return nil
+    end
     if enable == 1 and start and duration and duration > 1.5 then
         local rem = (start + duration) - GetTime()
         if rem > 0 then return rem end
@@ -204,6 +272,10 @@ local function ReadItemCooldown(itemID)
 end
 
 local function ScanCooldowns()
+    if InCombatLockdown and InCombatLockdown() then
+        return snapshot.cooldowns or {}
+    end
+
     local cds = {}
 
     local tracked = {
@@ -222,12 +294,15 @@ local function ScanCooldowns()
             or (GetInventoryItemID("player", 14) == t.itemID)
 
         if owned then
-            table.insert(cds, {
-                name = t.name,
-                itemID = t.itemID,
-                group = t.group,
-                remaining = ReadItemCooldown(t.itemID),
-            })
+            local rem = ReadItemCooldown(t.itemID)
+            if rem ~= nil then
+                table.insert(cds, {
+                    name = t.name,
+                    itemID = t.itemID,
+                    group = t.group,
+                    remaining = rem,
+                })
+            end
         end
     end
 
@@ -274,7 +349,9 @@ function ST:Refresh()
         cooldowns = ScanCooldowns(),
     }
 
-    NS:Fire("SKILL_UPDATED", snapshot)
+    if NS.Fire then
+        NS:Fire("SKILL_UPDATED", snapshot)
+    end
     return snapshot
 end
 
@@ -284,6 +361,7 @@ end
 
 function ST:GetRecommendedLure(zoneInfo)
     if not zoneInfo or not zoneInfo.noMissSkill then return nil end
+    if not NS.EnhancementsDB or not NS.EnhancementsDB.Lures then return nil end
     local deficit = zoneInfo.noMissSkill - (snapshot.total - snapshot.lureBonus)
     if deficit <= 0 then return nil end
 
@@ -327,15 +405,22 @@ f:RegisterEvent("UNIT_INVENTORY_CHANGED")
 f:RegisterEvent("UNIT_AURA")
 f:RegisterEvent("SPELL_UPDATE_COOLDOWN")
 f:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+f:RegisterEvent("PLAYER_REGEN_ENABLED")
 
 f:SetScript("OnEvent", function(_, event, unit, _, spellID)
     if (event == "UNIT_INVENTORY_CHANGED" or event == "UNIT_AURA") and unit ~= "player" then
         return
     end
+    if event == "UNIT_AURA" and AreAurasRestricted() then
+        return
+    end
     if event == "UNIT_SPELLCAST_SUCCEEDED" and unit == "player" then
-        local spellName = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spellID)
-        if spellName == "Dedicated Study" and LuckyCatchDB then
-            LuckyCatchDB.cooldowns.dedicatedStudyUntil = time() + 82800
+        if not IsSecret(spellID) and C_Spell and C_Spell.GetSpellName then
+            local spellName = C_Spell.GetSpellName(spellID)
+            if not IsSecret(spellName) and spellName == "Dedicated Study" and LuckyCatchDB then
+                LuckyCatchDB.cooldowns = LuckyCatchDB.cooldowns or {}
+                LuckyCatchDB.cooldowns.dedicatedStudyUntil = time() + 82800
+            end
         end
     end
     ST:Refresh()

@@ -2,7 +2,7 @@
 ## Title: Lucky Catch
 ## Notes: WoW: Forever fishing HUD and guide with live AH/vendor prices, 6-hour catch windows, Gold/hr, container drops, and skill-up tracking.
 ## Author: LittleLuckyPup
-## Version: @project-version@
+## Version: v1.0.0
 ## SavedVariables: LuckyCatchDB
 ## OptionalDeps: Auctionator
 ## X-Curse-Project-ID: 1852805
