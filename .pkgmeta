@@ -1,0 +1,8 @@
+package-as: LuckyCatch
+
+ignore:
+  - .github
+  - .gitignore
+  - .pkgmeta
+  - README.md
+  - assets

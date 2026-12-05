@@ -1,0 +1,11 @@
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.bak
+*.tmp
+*.orig
+*_old.lua
+*.zip
+.vscode/
+.idea/

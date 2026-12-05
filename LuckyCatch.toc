@@ -1,0 +1,24 @@
+## Interface: 16001
+## Title: Lucky Catch
+## Notes: WoW: Forever fishing HUD and guide with live AH/vendor prices, 6-hour catch windows, Gold/hr, container drops, and skill-up tracking.
+## Author: LittleLuckyPup
+## Version: @project-version@
+## SavedVariables: LuckyCatchDB
+## OptionalDeps: Auctionator
+## X-Curse-Project-ID: 1852805
+
+# Data Tables
+Data\FishDB.lua
+Data\ZonesDB.lua
+Data\EnhancementsDB.lua
+
+# Core & Tracking Modules
+Core.lua
+Modules\TimeWindows.lua
+Modules\Pricing.lua
+Modules\SkillTracker.lua
+Modules\CatchLogger.lua
+
+# UI
+UI\HUD.lua
+UI\EncyclopediaFrame.lua
